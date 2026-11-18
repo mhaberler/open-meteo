@@ -2,6 +2,49 @@
 
 Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps that are easy to undo.
 
+## 2026-11-18 — detail stages come from the encoded tiles
+
+- Detailstufen 1, 2 and 3 are the encoded stage-0 field, reduced, then encoded again. Averaging the floats before that encode does not match the browser. `b` is averaged in physical units. Genus 0 is a clear cell and counts in the mode. `weather_code` and haze kind take the max after missing codes are dropped.
+- `index.json` `lods` has keys `"1"`, `"2"` and `"3"`, each with `grid` and `tile` only. Paths are `L1`, `L2` and `L3`. Stage 0 paths stay where they are. A run already on disk has no `lods`.
+
+## 2026-11-18 — tiles after every ICON-D2 init
+
+- Cron is `25 2,5,8,11,14,17,20,23` with `--region full --every-run`. Native model-level starts at :53 and surface at :59 on hours 1, 4, 7, 10, 13, 16, 19 and 22. :25 is after the later of those. Without `--every-run` the program still skips 03/09/15/21.
+- Retention stays `15 0,6,12,18` and `--retain 5`. Five completed runs is about 15 hours at this cadence. A retain that finds the writer lock exits without deleting.
+
+## 2026-11-18 — class column is Numba, gzip starts after the fork
+
+- The class diagnosis has two copies. `classes.py` is the reference. `classes_numba.py` is what the job calls: one full hour matched in all twelve blocks. It reads half-level `wind_w`, not the averaged vertical tile.
+- The gzip thread for the previous hour starts only after that hour's `Pool()` exists, and it is joined before the next `Pool()`. A thread alive across `fork` is the failure. Numba is compiled in the parent before the first fork, with `NUMBA_NUM_THREADS=1` and no `prange`.
+
+## 2026-11-18 — /wolkerl keeps five completed runs
+
+- `publish` used to delete every completed run except the one just renamed and the one `latest.json` had named. That left two run directories. It now leaves completed runs in place and still removes a leftover `.partial`.
+- Retention is `wolkerl-tiles --out /wolkerl --retain 5`, cron `15 0,6,12,18`. It keeps the five newest `YYYYMMDDHH` directories and the run `latest.json` names. It does not touch `.partial` or `preview`. If the writer holds `/wolkerl/.writer.lock` it exits without deleting.
+
+## 2026-11-17 — full ICON-D2 grid, every second run
+
+- `wolkerl-tiles` writes the regular grid to `/wolkerl`: lat0 43.18, lon0 −3.94, 0.02°, 746×1215, 12×20 tiles. `--region alps` remains for a crop. There is no second Alps tree. The installed cron writes every init; see the 2026-11-18 schedule note. Without `--every-run` the program still skips 03/09/15/21.
+- 129458 of 906390 regular points have no native cell within 4 km. They stay missing: clouds `f = 0` and `b = 0`, surface and static use the missing codes. Do not fill them from a farther cell. Wind stays 0; that layer has no missing code.
+- The job snapshots one field at a time under `<run>.partial/scratch` and writes one hour at a time. Holding every hour in RAM does not fit this machine. Calibration and `regional_floor` still run on the whole grid, not per tile. The scratch is removed before `publish`.
+- If either `meta.json` init changes during the snapshot, delete the partial and leave `latest.json`. After the snapshot matches, a later ingest must not discard the run. `latest.json` changes only in `publish`.
+- A full run is about 3 hours. On the Alps crop the 12Z run was 1823 s: read 76 s, diagnosis 1258 s, gzip 489 s. The read is the native files and does not scale. Diagnosis and gzip scale with the 5.68× point count.
+- Horizontal wind is int8, step 0.5 through code 80, then four times coarser (`knee` 80, `steep` 4), top 134 m/s. `vertical` is kind 6: w on the full level is the mean of half levels N and N+1, and level 65 uses `wind_w_level66`. Its step is 0.1 with the same knee, top 26.8 m/s. The class diagnosis still reads the half level, not that mean.
+
+## 2026-11-16 — visibility, haze, and cloud classes are Python
+
+- `wolkerl-tiles` transcribes 3DWx `7a914187a9570ef701e22af809daa82e667b6230` and meteokit `53f1f1455d6e577d33519db65540fb3da797e45c`. `index.json` names both under `diagnostics`. The cron does not call Node. A later change in `cloudtype.js` or the visibility diagnosis is copied into Python, and those two strings move with it.
+- Native files have no `VIS`. The job fills the existing visibility block and writes `"visibility": "computed"`. A column that does not reach above 540 m stays 65535. There is no native `rain_water`, `snow_water`, or `graupel_water`, so the diagnosis uses the surface rain and snowfall rates.
+- `haze` is kind 5. Relative humidity is over water from QV and capped at 100 %. Heights are written only when the class is FG or BR and `hazeLayer` returns a layer.
+- `classes` is kind 7, twelve blocks, level 0 at the bottom. `wind_w_levelN` is W on half level N. The regional floor is the lowest finite orography within 10 km; a missing cell does not wipe its neighbours. Fractions are rounded after a float32 store, the same way `buildClassVolume` reads them back.
+- The diluted equilibrium level uses the average buoyancy of the step, `(buoy_prev + buoy2) / 2 * dz`, the same test as meteokit `buoyAvg2`. The buoyancy at the top of the step alone leaves that level too high, and shower columns come out Cu where the pinned code says Sc.
+
+## 2026-11-16 — 3DWx surface block 3 is snowfall_height
+
+- `wolkerl-tiles` writes eight surface blocks. `snowfall_height` is the third, i16 metres MSL, missing −32768. It is `SNOWLMT` from `dwd_icon_d2_native/snowfall_height`. The om series steps by 10 m. A column that never reaches the wet-bulb threshold is the missing code.
+- Native files have `specific_humidity` on full levels 1–65 and `wind_w` on half levels 1–66. `wind_w_levelN` is W on half level N, the upper interface of full level N. Full level N sits between half levels N and N+1; half level 66 is the surface. It is not averaged onto the full level.
+- Native files do not have `rain_water`, `snow_water`, or `graupel_water`. The regular tree `/open-meteo/dwd_icon_d2` stores those three on full levels 63–65 only (`qr`, `qs`, `qg`, g/kg). `rain` on the native surface tree is `rain_gsp`. There is no native `VIS`.
+
 ## 2026-10-28 — model orography is part of the surface download
 
 - `--group heidiVars`, `heidiSurface`, and realm `"heidi"` are gone. ArgumentParser rejects `--group heidiVars`.
