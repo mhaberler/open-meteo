@@ -2,6 +2,19 @@
 
 Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps that are easy to undo.
 
+## 2026-11-19 — retain deletes while the writer holds the lock
+
+- Cron `15 0,6,12,18` is 50 minutes after a write that started at :25. That write holds `/wolkerl/.writer.lock` for the whole job. A retain that exits on the lock never deletes, and the tree grew to eleven runs. `--retain` deletes completed runs past the five newest without taking that lock. It still leaves `.partial`, `preview`, and the run `latest.json` names. The lock still stops a second writer.
+
+## 2026-11-19 — gzip level 6 on eight threads
+
+- One hour's tiles are compressed together at level 6 on eight threads inside the write thread. The class pool stays 32 processes. Those gzip threads are joined before the next fork. Do not raise the eight to 32 beside the class pool, and do not leave a thread alive across `fork`.
+
+## 2026-11-19 — detail-stage means keep the prefix sum
+
+- From run `2026111821` the tile write grew from about 2800 s to about 7500 s. The added hour is the per-level reduction. Max and genus use a block window and match the old result. The mean stays a prefix sum of the decoded plane: a direct sum of `code/255` sits one ulp on the other side of a half step, and `np.round` then stores the other code.
+- Stage 2 is not stage 1 averaged again. Stage-2 point `J = 1` is source `[2, 6)`. The stage-1 windows beside it are `[1, 5)`.
+
 ## 2026-11-18 — detail stages come from the encoded tiles
 
 - Detailstufen 1, 2 and 3 are the encoded stage-0 field, reduced, then encoded again. Averaging the floats before that encode does not match the browser. `b` is averaged in physical units. Genus 0 is a clear cell and counts in the mode. `weather_code` and haze kind take the max after missing codes are dropped.
@@ -10,7 +23,7 @@ Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps
 ## 2026-11-18 — tiles after every ICON-D2 init
 
 - Cron is `25 2,5,8,11,14,17,20,23` with `--region full --every-run`. Native model-level starts at :53 and surface at :59 on hours 1, 4, 7, 10, 13, 16, 19 and 22. :25 is after the later of those. Without `--every-run` the program still skips 03/09/15/21.
-- Retention stays `15 0,6,12,18` and `--retain 5`. Five completed runs is about 15 hours at this cadence. A retain that finds the writer lock exits without deleting.
+- Retention stays `15 0,6,12,18` and `--retain 5`. Five completed runs is about 15 hours at this cadence. Retain does not take the writer lock. A second writer still exits when the lock is held.
 
 ## 2026-11-18 — class column is Numba, gzip starts after the fork
 
@@ -20,7 +33,7 @@ Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps
 ## 2026-11-18 — /wolkerl keeps five completed runs
 
 - `publish` used to delete every completed run except the one just renamed and the one `latest.json` had named. That left two run directories. It now leaves completed runs in place and still removes a leftover `.partial`.
-- Retention is `wolkerl-tiles --out /wolkerl --retain 5`, cron `15 0,6,12,18`. It keeps the five newest `YYYYMMDDHH` directories and the run `latest.json` names. It does not touch `.partial` or `preview`. If the writer holds `/wolkerl/.writer.lock` it exits without deleting.
+- Retention is `wolkerl-tiles --out /wolkerl --retain 5`, cron `15 0,6,12,18`. It keeps the five newest `YYYYMMDDHH` directories and the run `latest.json` names. It does not touch `.partial` or `preview`. It deletes the older runs even when a writer holds `/wolkerl/.writer.lock`.
 
 ## 2026-11-17 — full ICON-D2 grid, every second run
 

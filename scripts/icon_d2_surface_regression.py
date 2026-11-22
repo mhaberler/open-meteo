@@ -33,7 +33,7 @@ ORACLE_MODEL = "icon_d2"
 CANDIDATE_MODEL = "dwd_icon_d2_native"
 REPORT_PATH = "/var/www/vpsmon/regression/surface.html"
 REPORT_URL = "https://vpsmon.meteo.mah.priv.at/regression/surface.html"
-
+ 
 POINTS = [
     {"name": "Munich", "latitude": 48.14, "longitude": 11.58, "lake": False},
     {"name": "Zugspitze", "latitude": 47.42, "longitude": 10.98, "lake": False},
