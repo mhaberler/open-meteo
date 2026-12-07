@@ -97,6 +97,8 @@ Specific humidity is printed with five decimals. The SDK default of two remains 
 
 `DEM_DOWNSCALING=false` skips DEM90, terrain matching, and the lapse and pressure correction when the query omits `elevation`. An explicit numeric `elevation=` still applies. The default is the upstream behaviour. The switch is process-wide.
 
+`icon_d2`, `icon_eu`, and `icon_global` place the regular domain after the native readers. The JSON `elevation` is the last finite height in that list, so a missing regular tree reports the native cell's model elevation. Latitude and longitude stay on the regular point when that reader was constructed. A regular reader that already has a height keeps it. `GenericReaderMultiElevationTests` covers the walk.
+
 Model-level variables are not elevation-correctable.
 
 ## API names

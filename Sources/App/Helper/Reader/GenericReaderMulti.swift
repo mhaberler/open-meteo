@@ -12,13 +12,18 @@ struct GenericReaderMulti<Variable: GenericVariableMixable>: GenericReaderOption
         reader.last?.modelLon ?? .nan
     }
     var targetElevation: Float {
-        reader.last?.targetElevation ?? .nan
+        elevationReader?.targetElevation ?? .nan
     }
     var modelDtSeconds: Int {
         reader.last?.modelDtSeconds ?? 3600
     }
     var modelElevation: ElevationOrSea {
-        reader.last?.modelElevation ?? .noData
+        elevationReader?.modelElevation ?? .noData
+    }
+
+    /// Last reader with a finite height. The highest-priority reader can be an empty regular domain.
+    private var elevationReader: (any GenericReaderProtocol)? {
+        reader.reversed().first { $0.targetElevation.isFinite } ?? reader.last
     }
 
     public init(reader: [any GenericReaderProtocol]) {
@@ -102,13 +107,18 @@ struct GenericReaderMultiSameType<Variable: GenericVariableMixable>: GenericRead
         reader.last?.modelLon ?? .nan
     }
     var targetElevation: Float {
-        reader.last?.targetElevation ?? .nan
+        elevationReader?.targetElevation ?? .nan
     }
     var modelDtSeconds: Int {
         reader.last?.modelDtSeconds ?? 3600
     }
     var modelElevation: ElevationOrSea {
-        reader.last?.modelElevation ?? .noData
+        elevationReader?.modelElevation ?? .noData
+    }
+
+    /// Last reader with a finite height. The highest-priority reader can be an empty regular domain.
+    private var elevationReader: (any GenericReaderOptionalProtocol<Variable>)? {
+        reader.reversed().first { $0.targetElevation.isFinite } ?? reader.last
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {

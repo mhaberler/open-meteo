@@ -2,6 +2,13 @@
 
 Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps that are easy to undo.
 
+## 2026-12-07 — reported elevation walks past an empty regular reader
+
+- `icon_d2`, `icon_eu`, and `icon_global` list the regular domain last. A missing regular tree still builds that reader, and its height is NaN. `JsonWriter` writes `elevation` when the value is finite.
+- `GenericReaderMulti` and `GenericReaderMultiSameType` take `targetElevation` and `modelElevation` from the last reader whose `targetElevation` is finite, and from `reader.last` when every height is missing. `modelLat` and `modelLon` stay on `reader.last`.
+- Stiwoll `icon_eu` stays at 47.125°N, 15.25°E and reports the native cell, 518 m. A later finite reader still supplies the height, so `icon_global` keeps the regular elevation. `GenericReaderMixerRaw` reads `reader.last`.
+- `swift test --filter GenericReaderMultiElevationTests` is the local check.
+
 ## 2026-11-19 — retain deletes while the writer holds the lock
 
 - Cron `15 0,6,12,18` is 50 minutes after a write that started at :25. That write holds `/wolkerl/.writer.lock` for the whole job. A retain that exits on the lock never deletes, and the tree grew to eleven runs. `--retain` deletes completed runs past the five newest without taking that lock. It still leaves `.partial`, `preview`, and the run `latest.json` names. The lock still stops a second writer.
