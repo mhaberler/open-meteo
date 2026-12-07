@@ -54,7 +54,7 @@ Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps
 
 ## 2026-11-16 — 3DWx surface block 3 is snowfall_height
 
-- `wolkerl-tiles` writes eight surface blocks. `snowfall_height` is the third, i16 metres MSL, missing −32768. It is `SNOWLMT` from `dwd_icon_d2_native/snowfall_height`. The om series steps by 10 m. A column that never reaches the wet-bulb threshold is the missing code.
+- `wolkerl-tiles` writes nine surface blocks. `snowfall_height` is the third, i16 metres MSL, missing −32768. It is `SNOWLMT` from `dwd_icon_d2_native/snowfall_height`. The om series steps by 10 m. A column that never reaches the wet-bulb threshold is the missing code. `snow_height` is the last block, snow depth on the ground from `snow_depth`, i16 with a 1 cm step.
 - Native files have `specific_humidity` on full levels 1–65 and `wind_w` on half levels 1–66. `wind_w_levelN` is W on half level N, the upper interface of full level N. Full level N sits between half levels N and N+1; half level 66 is the surface. It is not averaged onto the full level.
 - Native files do not have `rain_water`, `snow_water`, or `graupel_water`. The regular tree `/open-meteo/dwd_icon_d2` stores those three on full levels 63–65 only (`qr`, `qs`, `qg`, g/kg). `rain` on the native surface tree is `rain_gsp`. There is no native `VIS`.
 
