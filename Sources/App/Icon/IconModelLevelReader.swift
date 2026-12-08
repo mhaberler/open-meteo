@@ -49,6 +49,8 @@ extension IconNativeDomain {
 enum IconModelLevelError: Error, CustomStringConvertible, AbortError {
     case levelOutOfRange(level: Int, max: Int, domain: String)
     case staticFileMissing(domain: String)
+    /// qr/qs/qg are stored only on icon-d2 full levels 63...65.
+    case hydrometeorNotPublished(variable: String, level: Int, domain: String)
 
     var status: HTTPResponseStatus { .badRequest }
 
@@ -60,6 +62,8 @@ enum IconModelLevelError: Error, CustomStringConvertible, AbortError {
             return "Model level \(level) is out of range for domain '\(domain)' (valid 1...\(max))."
         case .staticFileMissing(let domain):
             return "Static hhl.om is missing for domain '\(domain)'."
+        case .hydrometeorNotPublished(let variable, let level, let domain):
+            return "\(variable)_level\(level) is published only on icon-d2 full levels 63...65 (requested domain '\(domain)')."
         }
     }
 }
@@ -159,6 +163,10 @@ struct IconModelLevelReader: GenericReaderProtocol {
         let max = type.isHalfLevel ? downloadDomain.numberOfModelHalfLevels : downloadDomain.numberOfModelFullLevels
         guard (1...max).contains(level) else {
             throw IconModelLevelError.levelOutOfRange(level: level, max: max, domain: domainName)
+        }
+        if type.isPrecipitatingHydrometeor,
+           type.hydrometeorAvailability(domain: downloadDomain, level: level) != .stored {
+            throw IconModelLevelError.hydrometeorNotPublished(variable: type.rawValue, level: level, domain: domainName)
         }
     }
 

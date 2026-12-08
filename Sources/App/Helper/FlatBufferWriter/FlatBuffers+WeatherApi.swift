@@ -775,7 +775,7 @@ extension ForecastHeightVariable: FlatBuffersVariable {
             return .init(variable: .windUComponent, altitude: Int16(level))
         case .wind_v_component:
             return .init(variable: .windVComponent, altitude: Int16(level))
-        case .height, .height_agl, .height_half, .height_half_agl, .wind_w, .specific_humidity, .pressure, .cloud_water, .cloud_ice:
+        case .height, .height_agl, .height_half, .height_half_agl, .wind_w, .specific_humidity, .pressure, .cloud_water, .cloud_ice, .rain_water, .snow_water, .graupel_water:
             return .init(variable: .undefined)
         }
     }

@@ -21,8 +21,8 @@ BuildInfo.generated-2.dia
 BuildInfo.generated-2.swiftmodule
 BuildInfo.generated-2.swiftdeps
 Package.resolved
-Package.resolved
-Package.resolved
 *.pyc
 precip_compare*
 grib_cache/*
+.playwright-mcp/
+

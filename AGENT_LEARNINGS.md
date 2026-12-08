@@ -2,6 +2,14 @@
 
 Human-facing layout is in `MODELLEVELS.md`. This file is the decisions and traps that are easy to undo.
 
+## 2026-12-08 — icon-d2 hiresTemp stores qr, qs, qg on levels 63–65
+
+- `rain_water`, `snow_water`, and `graupel_water` sit on the sibling, full levels 63–65 only, with the same logarithmic g/kg packing as `cloud_water`. Nine extra GRIB files per hour, hours 0–48, inside the existing `icon-d2-native --group hiresTemp`. There is no second cron.
+- EU, global, RUC, EPS, and the 15-minute domains do not download them. The reader rejects those names with HTTP 400. A missing file on icon-d2 levels 63–65 is NaN.
+- The 15-minute readers use `IconVariable` and return nil for these names, so the hourly sibling series is kept. Do not add a NaN stub on the 15-minute domain.
+- The 2026-11-16 notes still hold for `wolkerl-tiles`. That job does not read these files and still uses the surface rain and snowfall rates. This binary does not serve the regular tree `/open-meteo/dwd_icon_d2`.
+- `swift test --filter IconHhlTests` is the local check.
+
 ## 2026-12-07 — reported elevation walks past an empty regular reader
 
 - `icon_d2`, `icon_eu`, and `icon_global` list the regular domain last. A missing regular tree still builds that reader, and its height is NaN. `JsonWriter` writes `elevation` when the value is finite.

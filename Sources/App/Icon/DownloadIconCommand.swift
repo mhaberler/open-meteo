@@ -56,9 +56,21 @@ struct DownloadIconCommand: AsyncCommand {
                 }
             case .hiresTemp:
                 let full: [IconModelLevelVariableType] = [.wind_u_component, .wind_v_component, .temperature, .specific_humidity, .pressure, .cloud_water, .cloud_ice, .cloud_cover]
-                return full.flatMap { variable in
+                let profile: [any IconVariableDownloadable] = full.flatMap { variable in
                     (1...domain.numberOfModelFullLevels).map { IconModelLevelVariable(variable: variable, level: $0) }
                 } + (1...domain.numberOfModelHalfLevels).map { IconModelLevelVariable(variable: .wind_w, level: $0) }
+                // qr/qs/qg on the lowest three full levels. icon-d2 only.
+                guard domain == .iconD2 else {
+                    return profile
+                }
+                let hydrometeors: [any IconVariableDownloadable] = IconModelLevelVariableType.iconD2HydrometeorLevels.flatMap { level in
+                    [
+                        IconModelLevelVariable(variable: .rain_water, level: level),
+                        IconModelLevelVariable(variable: .snow_water, level: level),
+                        IconModelLevelVariable(variable: .graupel_water, level: level)
+                    ]
+                }
+                return profile + hydrometeors
             case .pressureLevel:
                 return domain.levels.reversed().flatMap { level in
                     IconPressureVariableType.allCases.map { variable in

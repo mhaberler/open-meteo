@@ -71,9 +71,12 @@ Stored, one file per level. Level 1 is the model top.
 |---|---|---|---|
 | `wind_u_component`, `wind_v_component`, `temperature` | 1…N | U, V, T | |
 | `specific_humidity`, `cloud_water`, `cloud_ice` | 1…N | QV, QC, QI | g/kg, logarithmic int16 |
+| `rain_water`, `snow_water`, `graupel_water` | 63…65, icon-d2 only | QR, QS, QG | g/kg, same packing as `cloud_water` |
 | `pressure` | 1…N | P | Pa stored as hPa, logarithmic int16 (global top is about 0.02 hPa) |
 | `cloud_cover` | 1…N | CLC | global levels 1–38 are not published |
 | `wind_w` | 1…N+1 | W | half levels, m/s, ignores `windspeed_unit` |
+
+`rain_water`, `snow_water`, and `graupel_water` are specific rain, snow, and graupel content. Only `icon-d2-native --group hiresTemp` downloads them, on full levels 63–65. That is nine extra GRIB files on each of the hours 0 through 48, inside that job. EU, global, RUC, the ensembles, and the 15-minute domains do not download them. A request outside that set is HTTP 400 and names the variable and `63...65`. A missing file on a published level stays empty. The regular-grid files under `dwd_icon_d2` are not read. The 15-minute readers do not parse these names, so the hourly sibling series is the one served.
 
 Derived on read, not stored: `height`, `height_agl`, `height_half`, `height_half_agl`, `relative_humidity`, `wind_speed`, `wind_direction`, `dew_point`.
 
@@ -107,4 +110,4 @@ Model-level variables are not elevation-correctable.
 
 ## Tests
 
-`Tests/AppTests/IconHhlTests.swift` checks the native-grid HHL layout (`ny = 1`), the hiresTemp variable list, deterministic-versus-ensemble membership of the orography fields, logarithmic qv, and the out-of-range message. `Tests/AppTests/SiUnitTests.swift` checks the five-decimal specific humidity. `Tests/AppTests/IconLakeElevationTests.swift` checks `maskOpenSea` without GRIB: a lake with low `FR_LAND` keeps HSURF, the same cell becomes −999 when `FR_LAKE` is zero, and the cut is strictly below 0.5. `scripts/icon_model_level_regression.py` checks the live `https://open-meteo.wetterheidi.de` host: lowest full level near 10 m AGL, five-decimal qv, `wind_w` in m/s, and an out-of-range level reporting `1…N`. That host is the older lat-lon deployment, so temperatures at the same lat/lon will not match a native-grid server. Heights should.
+`Tests/AppTests/IconHhlTests.swift` checks the native-grid HHL layout (`ny = 1`), the hiresTemp variable list including the nine icon-d2 hydrometeor fields, their packing and the rejection outside levels 63–65, deterministic-versus-ensemble membership of the orography fields, logarithmic qv, and the out-of-range message. `Tests/AppTests/SiUnitTests.swift` checks the five-decimal specific humidity. `Tests/AppTests/IconLakeElevationTests.swift` checks `maskOpenSea` without GRIB: a lake with low `FR_LAND` keeps HSURF, the same cell becomes −999 when `FR_LAKE` is zero, and the cut is strictly below 0.5. `scripts/icon_model_level_regression.py` checks the live `https://open-meteo.wetterheidi.de` host: lowest full level near 10 m AGL, five-decimal qv, `wind_w` in m/s, and an out-of-range level reporting `1…N`. That host is the older lat-lon deployment, so temperatures at the same lat/lon will not match a native-grid server. Heights should.

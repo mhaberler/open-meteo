@@ -20,6 +20,15 @@ enum IconModelLevelVariableType: String, CaseIterable, Sendable {
     case cloud_water
     case cloud_ice
     case cloud_cover
+    /// Specific rain content (qr), g/kg. Stored only on icon-d2 full levels 63...65.
+    case rain_water
+    /// Specific snow content (qs), g/kg. Stored only on icon-d2 full levels 63...65.
+    case snow_water
+    /// Specific graupel content (qg), g/kg. Stored only on icon-d2 full levels 63...65.
+    case graupel_water
+
+    /// Full levels that store precipitating hydrometeors. ICON-D2 only.
+    static let iconD2HydrometeorLevels: ClosedRange<Int> = 63...65
 
     var isHalfLevel: Bool {
         switch self {
@@ -36,6 +45,26 @@ enum IconModelLevelVariableType: String, CaseIterable, Sendable {
         default:
             return false
         }
+    }
+
+    var isPrecipitatingHydrometeor: Bool {
+        switch self {
+        case .rain_water, .snow_water, .graupel_water: return true
+        default: return false
+        }
+    }
+
+    /// qr/qs/qg exist only on icon-d2 full levels 63...65. Every other model or level has no file.
+    enum HydrometeorAvailability: Equatable {
+        case stored
+        case notPublished
+    }
+
+    func hydrometeorAvailability(domain: IconDownloadDomains, level: Int) -> HydrometeorAvailability {
+        guard isPrecipitatingHydrometeor, Self.iconD2HydrometeorLevels.contains(level), domain == .iconD2 else {
+            return .notPublished
+        }
+        return .stored
     }
 }
 
@@ -115,7 +144,7 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
             case .wind_u_component, .wind_v_component: return 10
             case .temperature: return 10
             case .specific_humidity: return 10000
-            case .cloud_water, .cloud_ice: return 30000
+            case .cloud_water, .cloud_ice, .rain_water, .snow_water, .graupel_water: return 30000
             case .relative_humidity, .cloud_cover: return 1
             case .pressure: return 10000 // log10(1 + hPa); 1050 hPa stays below int16
             case .wind_speed, .wind_direction, .dew_point: return 10
@@ -125,7 +154,7 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
 
     var omFileCompression: OmCompressionType {
         switch kind {
-        case .level(let variable, _) where variable == .specific_humidity || variable == .cloud_water || variable == .cloud_ice:
+        case .level(let variable, _) where variable == .specific_humidity || variable == .cloud_water || variable == .cloud_ice || variable.isPrecipitatingHydrometeor:
             return .pfor_delta2d_int16_logarithmic
         case .level(.pressure, _):
             // Global tops are near 0.02 hPa. Linear 0.1 hPa steps store the upper levels as 0.
@@ -141,7 +170,7 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
             return surface.interpolation
         case .level(let variable, _):
             switch variable {
-            case .height, .height_agl, .height_half, .height_half_agl, .specific_humidity, .cloud_water, .cloud_ice:
+            case .height, .height_agl, .height_half, .height_half_agl, .specific_humidity, .cloud_water, .cloud_ice, .rain_water, .snow_water, .graupel_water:
                 return .linear
             case .relative_humidity, .cloud_cover:
                 return .hermite(bounds: 0...100)
@@ -163,7 +192,7 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
             case .wind_w: return .metrePerSecondNotUnitConverted
             case .wind_u_component, .wind_v_component, .wind_speed: return .metrePerSecond
             case .temperature, .dew_point: return .celsius
-            case .specific_humidity, .cloud_water, .cloud_ice: return .gramPerKilogram
+            case .specific_humidity, .cloud_water, .cloud_ice, .rain_water, .snow_water, .graupel_water: return .gramPerKilogram
             case .relative_humidity, .cloud_cover: return .percentage
             case .pressure: return .hectopascal
             case .wind_direction: return .degreeDirection
@@ -199,7 +228,7 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
             switch variable {
             case .temperature:
                 return (1, -273.15)
-            case .specific_humidity, .cloud_water, .cloud_ice:
+            case .specific_humidity, .cloud_water, .cloud_ice, .rain_water, .snow_water, .graupel_water:
                 return (1000, 0)
             case .pressure:
                 return (0.01, 0)
@@ -224,6 +253,9 @@ struct IconModelLevelVariable: GenericVariable, IconVariableDownloadable, Hashab
             case .specific_humidity: name = "qv"
             case .cloud_water: name = "qc"
             case .cloud_ice: name = "qi"
+            case .rain_water: name = "qr"
+            case .snow_water: name = "qs"
+            case .graupel_water: name = "qg"
             case .cloud_cover: name = "clc"
             case .pressure: name = "p"
             default: return nil

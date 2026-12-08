@@ -534,6 +534,9 @@ enum ForecastHeightVariableType: String, GenericVariableMixable {
     case pressure
     case cloud_water
     case cloud_ice
+    case rain_water
+    case snow_water
+    case graupel_water
 }
 
 struct ForecastHeightVariable: HeightVariableRespresentable, GenericVariableMixable {

@@ -19,6 +19,7 @@ This document lists all required cronjobs to download data. However, downloading
 
 # Native grids. Target the parent domain. modelLevel writes the sibling latest.json (80/120/180 m).
 # hiresTemp writes the sibling latest_hires-temp.json and, once, the parent static hhl.om. Map layers have to read both files.
+# icon-d2-native hiresTemp also downloads qr, qs, and qg on full levels 63–65: nine files on each hour 0–48. EU and global do not.
 # The surface download stays on the parent and writes latest.json. icon-native passes --skip-regridding so it does not fill dwd_icon.
 # Keep these off the surface job minutes. Do not point them at dwd_icon_*_native_model_level; that domain only accepts --group modelLevel.
 #53 0,3,6,9,12,15,18,21 * * * /usr/local/bin/openmeteo-api download icon-d2-native --group hiresTemp > ~/log/icon-d2-native_hires-temp.log 2>&1 || cat ~/log/icon-d2-native_hires-temp.log

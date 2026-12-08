@@ -64,6 +64,7 @@ import OmFileFormat
         #expect(fixed?.modelLevel == false)
         #expect(fixed?.rawValue == "temperature_80m")
         #expect(ForecastVariable(rawValue: "wind_w_level66")?.rawValue == "wind_w_level66")
+        #expect(ForecastVariable(rawValue: "rain_water_level65")?.rawValue == "rain_water_level65")
     }
 
     /// `hiresTemp` is the full column. `modelLevel` stays the 80/120/180 m surface fields.
@@ -72,18 +73,24 @@ import OmFileFormat
             .wind_u_component, .wind_v_component, .temperature, .specific_humidity, .pressure,
             .cloud_water, .cloud_ice, .cloud_cover
         ]
+        let hydrometeors: Set<IconModelLevelVariableType> = [.rain_water, .snow_water, .graupel_water]
         for domain in [IconDownloadDomains.iconD2, .iconEu, .icon] {
             let n = domain.numberOfModelFullLevels
             let nHalf = domain.numberOfModelHalfLevels
             let vars = DownloadIconCommand.VariableGroup.hiresTemp.variables(domain: domain)
             let levelVars = vars.compactMap { $0 as? IconModelLevelVariable }
+            let extra = domain == .iconD2 ? hydrometeors.count * IconModelLevelVariableType.iconD2HydrometeorLevels.count : 0
             #expect(levelVars.count == vars.count)
-            #expect(levelVars.count == n * expectedFullVars.count + nHalf)
+            #expect(levelVars.count == n * expectedFullVars.count + nHalf + extra)
             let fullVars = levelVars.filter { !$0.variable.isHalfLevel }
             let halfVars = levelVars.filter { $0.variable.isHalfLevel }
             #expect(Set(fullVars.map { $0.level }) == Set(1...n))
             for level in 1...n {
-                #expect(Set(fullVars.filter { $0.level == level }.map { $0.variable }) == expectedFullVars)
+                var expected = expectedFullVars
+                if domain == .iconD2 && IconModelLevelVariableType.iconD2HydrometeorLevels.contains(level) {
+                    expected.formUnion(hydrometeors)
+                }
+                #expect(Set(fullVars.filter { $0.level == level }.map { $0.variable }) == expected)
             }
             #expect(halfVars.allSatisfy { $0.variable == .wind_w })
             #expect(halfVars.map { $0.level }.sorted() == Array(1...nHalf))
@@ -188,6 +195,38 @@ import OmFileFormat
         #expect(DwdIconEuEpsGlobalVariable.snowfall_water_equivalent.scalefactor == 100)
         #expect(DwdIconEpsGlobalVariable.precipitation.scalefactor == 100)
         #expect(IconSurfaceVariable.snowfall_convective_water_equivalent.scalefactor == 10)
+    }
+
+    @Test func hydrometeorStoredOnlyOnIconD2LowestLevels() {
+        #expect(IconModelLevelVariableType.rain_water.hydrometeorAvailability(domain: .iconD2, level: 65) == .stored)
+        #expect(IconModelLevelVariableType.snow_water.hydrometeorAvailability(domain: .iconEu, level: 65) == .notPublished)
+        #expect(IconModelLevelVariableType.graupel_water.hydrometeorAvailability(domain: .iconD2, level: 60) == .notPublished)
+        #expect(IconModelLevelVariableType.rain_water.hydrometeorAvailability(domain: .iconD2Ruc, level: 65) == .notPublished)
+    }
+
+    @Test func hydrometeorNotPublishedErrorIsDescriptive() {
+        let msg = "\(IconModelLevelError.hydrometeorNotPublished(variable: "rain_water", level: 60, domain: "icon-d2-native"))"
+        #expect(msg.contains("rain_water_level60"))
+        #expect(msg.contains("63...65"))
+        #expect(msg.contains("icon-d2-native"))
+    }
+
+    @Test func precipitatingHydrometeorsUseCloudWaterPacking() {
+        let cases: [(IconModelLevelVariable, String)] = [
+            (IconModelLevelVariable(variable: .rain_water, level: 65), "qr"),
+            (IconModelLevelVariable(variable: .snow_water, level: 64), "qs"),
+            (IconModelLevelVariable(variable: .graupel_water, level: 63), "qg")
+        ]
+        for (variable, dwdName) in cases {
+            #expect(variable.getVarAndLevel(domain: .iconD2)?.variable == dwdName)
+            #expect(variable.getVarAndLevel(domain: .iconD2)?.cat == "model-level")
+            #expect(variable.getVarAndLevel(domain: .iconD2)?.level == variable.level)
+            let stored = variable as any GenericVariable
+            #expect(stored.omFileCompression == .pfor_delta2d_int16_logarithmic)
+            #expect(stored.scalefactor == 30000)
+            #expect(stored.unit == .gramPerKilogram)
+            #expect(variable.multiplyAdd?.multiply == 1000)
+        }
     }
 
     @Test func specificHumidityUsesLogarithmicCompression() {
