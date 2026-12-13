@@ -15,13 +15,15 @@ Cron targets the parent (`icon-d2-native`, `icon-eu-native`, `icon-native`). The
 
 `modelLevel` and `hiresTemp` must not share a spatial file. Two parent writers with no realm overwrite `latest.json` and the spatial file. Map layers have to read both `latest.json` and `latest_hires-temp.json`. Time-series files are per variable.
 
+`--group pressureLevel`, `pressureLevelGt500`, and `pressureLevelLtE500` use realm `pressure-level`. The spatial index is parent `latest_pressure-level.json`. The global split used to have no realm, and the job that finished last replaced `latest.json`.
+
 Only `--group hiresTemp` on a domain with a sibling downloads `hhl.om`. EPS feeds publish HHL for the lowest levels only, and a surface job must not wait on HHL. `--group hiresTemp` on any other domain is rejected.
 
-`static/meta.json` advances on every time-series convert. Upstream dropped the surface-variable allow-list, so a `hiresTemp` run writes meta for the sibling without a flag. A pressure-only ensemble download still leaves meta alone. `--max-forecast-hour` caps the lead time. The download deadline stays hard-coded (2 h for D2, 5 h otherwise).
+`static/meta.json` advances on every time-series convert. Upstream dropped the surface-variable allow-list, so a `hiresTemp` run writes meta for the sibling without a flag. A pressure-only ensemble download still leaves meta alone. A deterministic pressure job updates the parent meta, so its lead time matches the surface job on that domain. `--max-forecast-hour` caps the lead time. The download deadline stays hard-coded (2 h for D2, 5 h otherwise).
 
 ## Cron (`/etc/cron.d/openmeteo-api`)
 
-These lines are the native schedule. The test host runs D2 `hiresTemp` and `surface`. EU and global native lines stay commented. Minutes stay off the D2 surface and pressure jobs, which already run at minute 44. The regular-grid `icon-d2` and `icon-eu` lines stay commented through the rollback (30 Nov 2026). EU is not capped. A run at 00, 06, 12, or 18 goes to 120 h, and the hours in between go to 30 h. Global runs at 00, 06, 12, and 18, so its jobs are the 02, 08, 14, 20 slot. `--max-forecast-hour 24` keeps a lead hour when it is less than or equal to 24, so hour 24 is included. Without that cap, global 06 and 18 go to 120 h and 00 and 12 go to 180 h. `icon-native` passes `--skip-regridding` so the surface download stays off regular-grid `dwd_icon`.
+These lines are the native schedule. The test host runs D2 `hiresTemp` and `surface`. EU and global native lines stay commented. Minutes stay off the D2 surface and pressure jobs, which already run at minute 44, and off the native surface and `hiresTemp` minutes. The installed pressure lines are minute 10 on D2 (hours 2, 5, 8, 11, 14, 17, 20, 23), minute 35 on EU (hours 0, 3, 6, 9, 12, 15, 18, 21), and minute 40 on global (hours 1, 7, 13, 19). The regular-grid `icon-d2` and `icon-eu` lines stay commented through the rollback (30 Nov 2026). EU is not capped. A run at 00, 06, 12, or 18 goes to 120 h, and the hours in between go to 30 h. Global runs at 00, 06, 12, and 18, so its jobs are the 02, 08, 14, 20 slot. `--max-forecast-hour 24` keeps a lead hour when it is less than or equal to 24, so hour 24 is included. Without that cap, global 06 and 18 go to 120 h and 00 and 12 go to 180 h. `icon-native` passes `--skip-regridding` so the surface download stays off regular-grid `dwd_icon`. D2 and EU pressure are one `--group pressureLevel` job and are not capped. Global pressure is `pressureLevelGt500` (above 500 hPa) and `pressureLevelLtE500` (500 hPa and below). The installed global lines follow the surface job: no `--max-forecast-hour`, because a shorter pressure run would move the parent `data_end_time`, and no `--skip-regridding`. Both write `latest_pressure-level.json`. Each hour's spatial file contains the variables of the job that wrote it last.
 
 ```cron
 # icon-d2 native column -> sibling latest_hires-temp.json
@@ -30,17 +32,29 @@ These lines are the native schedule. The test host runs D2 `hiresTemp` and `surf
 # icon-d2 native surface -> parent latest.json
 45 0,3,6,9,12,15,18,21 * * * openmeteo-api nice -15 /usr/local/bin/openmeteo-api download icon-d2-native --group surface --concurrent 12 > $DATA_DIRECTORY/log/icon-d2_surface.log 2>&1 || cat $DATA_DIRECTORY/log/icon-d2_surface.log
 
+# icon-d2 native pressure -> parent latest_pressure-level.json
+10 2,5,8,11,14,17,20,23 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-d2_upper-level.log nice -15 /usr/local/bin/openmeteo-api download icon-d2-native --group pressureLevel --concurrent 32
+
 # icon-eu native column -> sibling latest_hires-temp.json
 48 2,5,8,11,14,17,20,23 * * * openmeteo-api nice -17 /usr/local/bin/openmeteo-api download icon-eu-native --group hiresTemp --concurrent 12 > $DATA_DIRECTORY/log/icon-eu_model-level.log 2>&1 || cat $DATA_DIRECTORY/log/icon-eu_model-level.log
 
 # icon-eu native surface -> parent latest.json
 40 2,5,8,11,14,17,20,23 * * * openmeteo-api nice -17 /usr/local/bin/openmeteo-api download icon-eu-native --group surface --concurrent 12 > $DATA_DIRECTORY/log/icon-eu_surface.log 2>&1 || cat $DATA_DIRECTORY/log/icon-eu_surface.log
 
+# icon-eu native pressure -> parent latest_pressure-level.json
+35 0,3,6,9,12,15,18,21 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-eu_upper-level.log nice -15 /usr/local/bin/openmeteo-api download icon-eu-native --group pressureLevel --concurrent 32
+
 # icon global native column, first 24h -> sibling latest_hires-temp.json
 41 2,8,14,20 * * * openmeteo-api nice -19 /usr/local/bin/openmeteo-api download icon-native --group hiresTemp --max-forecast-hour 24 --concurrent 12 > $DATA_DIRECTORY/log/icon_model-level.log 2>&1 || cat $DATA_DIRECTORY/log/icon_model-level.log
 
 # icon global native surface, first 24h -> parent. --skip-regridding keeps this off dwd_icon.
 36 2,8,14,20 * * * openmeteo-api nice -19 /usr/local/bin/openmeteo-api download icon-native --group surface --skip-regridding --max-forecast-hour 24 --concurrent 12 > $DATA_DIRECTORY/log/icon_surface.log 2>&1 || cat $DATA_DIRECTORY/log/icon_surface.log
+
+# icon global native pressure, above 500 hPa -> parent latest_pressure-level.json
+40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levelgt500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelGt500 --concurrent 32
+
+# icon global native pressure, 500 hPa and below -> parent latest_pressure-level.json
+40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levellte500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelLtE500 --concurrent 32
 ```
 
 An existing elevation file is left in place. Delete the parent and remapped `dwd_icon` HSURF files to regenerate the sea mask. `FR_LAKE` is added to `FR_LAND` before the sea test, so lakes are not stored as −999.

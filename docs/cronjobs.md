@@ -22,12 +22,19 @@ This document lists all required cronjobs to download data. However, downloading
 # icon-d2-native hiresTemp also downloads qr, qs, and qg on full levels 63–65: nine files on each hour 0–48. EU and global do not.
 # The surface download stays on the parent and writes latest.json. icon-native passes --skip-regridding so it does not fill dwd_icon.
 # Keep these off the surface job minutes. Do not point them at dwd_icon_*_native_model_level; that domain only accepts --group modelLevel.
+# Pressure levels stay on the parent as latest_pressure-level.json. pressureLevel, pressureLevelGt500, and pressureLevelLtE500 all use that realm.
+# Installed in /etc/cron.d/openmeteo-api via ingest-wrap, concurrent 32, same lead time as that domain's surface job.
+# Minutes are 10 (D2), 35 (EU), and 40 (global). Global is the 500 hPa split and is not capped.
 #53 0,3,6,9,12,15,18,21 * * * /usr/local/bin/openmeteo-api download icon-d2-native --group hiresTemp > ~/log/icon-d2-native_hires-temp.log 2>&1 || cat ~/log/icon-d2-native_hires-temp.log
 #45 0,3,6,9,12,15,18,21 * * * /usr/local/bin/openmeteo-api download icon-d2-native --group surface > ~/log/icon-d2-native_surface.log 2>&1 || cat ~/log/icon-d2-native_surface.log
 #48 2,5,8,11,14,17,20,23 * * * /usr/local/bin/openmeteo-api download icon-eu-native --group hiresTemp > ~/log/icon-eu-native_hires-temp.log 2>&1 || cat ~/log/icon-eu-native_hires-temp.log
 #40 2,5,8,11,14,17,20,23 * * * /usr/local/bin/openmeteo-api download icon-eu-native --group surface > ~/log/icon-eu-native_surface.log 2>&1 || cat ~/log/icon-eu-native_surface.log
 #41 2,8,14,20 * * * /usr/local/bin/openmeteo-api download icon-native --group hiresTemp --max-forecast-hour 24 > ~/log/icon-native_hires-temp.log 2>&1 || cat ~/log/icon-native_hires-temp.log
 #36 2,8,14,20 * * * /usr/local/bin/openmeteo-api download icon-native --group surface --skip-regridding --max-forecast-hour 24 > ~/log/icon-native_surface.log 2>&1 || cat ~/log/icon-native_surface.log
+#10 2,5,8,11,14,17,20,23 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-d2_upper-level.log nice -15 /usr/local/bin/openmeteo-api download icon-d2-native --group pressureLevel --concurrent 32
+#35 0,3,6,9,12,15,18,21 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-eu_upper-level.log nice -15 /usr/local/bin/openmeteo-api download icon-eu-native --group pressureLevel --concurrent 32
+#40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levelgt500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelGt500 --concurrent 32
+#40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levellte500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelLtE500 --concurrent 32
 
 # GFS
 40 3,9,15,21 * * * /usr/local/bin/openmeteo-api download-gfs gfs025 > ~/log/gfs025.log 2>&1 || cat ~/log/gfs025.log

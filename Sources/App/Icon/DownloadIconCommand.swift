@@ -96,7 +96,9 @@ struct DownloadIconCommand: AsyncCommand {
             switch self {
             case .modelLevel:
                 return "model-level"
-            case .pressureLevel:
+            case .pressureLevel, .pressureLevelGt500, .pressureLevelLtE500:
+                // The global split must not fall through to nil. A nil realm writes
+                // parent latest.json and replaces the surface spatial catalog.
                 return "pressure-level"
             default:
                 return nil

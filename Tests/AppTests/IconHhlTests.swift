@@ -163,11 +163,19 @@ import OmFileFormat
     }
 
     /// `hiresTemp` must not share the sibling's unsuffixed spatial file. Surface stays on the parent file.
+    /// Pressure groups, including the global split, share `latest_pressure-level.json`.
     @Test func spatialRealmsDoNotClash() {
         #expect(DownloadIconCommand.VariableGroup.surface.realm == nil)
+        #expect(DownloadIconCommand.VariableGroup.surfaceAndPressure.realm == nil)
         #expect(DownloadIconCommand.VariableGroup.hiresTemp.realm == nil)
         #expect(DownloadIconCommand.VariableGroup.hiresTemp.siblingRealm == "hires-temp")
         #expect(DownloadIconCommand.VariableGroup.modelLevel.realm == "model-level")
+        #expect(DownloadIconCommand.VariableGroup.pressureLevel.realm == "pressure-level")
+        #expect(DownloadIconCommand.VariableGroup.pressureLevelGt500.realm == "pressure-level")
+        #expect(DownloadIconCommand.VariableGroup.pressureLevelLtE500.realm == "pressure-level")
+        #expect(DownloadIconCommand.VariableGroup.pressureLevel.siblingRealm == nil)
+        #expect(DownloadIconCommand.VariableGroup.pressureLevelGt500.siblingRealm == nil)
+        #expect(DownloadIconCommand.VariableGroup.pressureLevelLtE500.siblingRealm == nil)
     }
 
     @Test func hhlMissingFileErrorIsDescriptive() {
