@@ -18,12 +18,12 @@ struct S3UploadQueueTests {
         let expected = Array(contents.utf8)
         func prepareChunks() throws -> FileHandle.ByteBufferSequence {
             let file = try FileHandle.createNewFile(file: path, temporary: true)
-            if !file.wasDeleted() {
+            if try !file.wasDeleted() {
                 try FileManager.default.removeItem(atPath: "\(path)~")
             }
             try file.write(contentsOf: Data(expected))
-            #expect(file.wasDeleted())
-            return file.readChunks(chunkLength: .bytes(3))
+            #expect(try file.wasDeleted())
+            return file.readChunks(chunkLength: .bytes(3), fileSize: Int64(expected.count))
         }
         // Only the sequence now retains the file handle.
         let chunks = try prepareChunks()
@@ -46,13 +46,53 @@ struct S3UploadQueueTests {
         }
     }
 
+    @Test func rangedReadsPreserveSharedFileOffset() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
+        let file = try FileHandle.createNewFile(file: path, temporary: true)
+        try file.write(contentsOf: Data("abcdefgh".utf8))
+        try file.seek(toOffset: 1)
+        let chunks = file.readChunks(in: 2..<7, chunkLength: .bytes(3))
+        for _ in 0..<2 {
+            var result: [String] = []
+            for try await chunk in chunks {
+                result.append(String(decoding: chunk.readableBytesView, as: UTF8.self))
+            }
+            #expect(result == ["cde", "fg"])
+        }
+        #expect(try file.offset() == 1)
+        #expect(try file.read(upToCount: 1) == Data("b".utf8))
+        var empty = file.readChunks(in: 4..<4, chunkLength: .bytes(3)).makeAsyncIterator()
+        #expect(try await empty.next() == nil)
+    }
+
+    @Test func prefetchingReaderRespectsRequestedRange() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
+        let file = try FileHandle.createNewFile(file: path, temporary: true)
+        let block = 128 * 1024
+        let start = 17
+        let end = start + 2 * block + block / 2
+        try file.write(contentsOf: Data(repeating: 42, count: end + block))
+
+        var reader = file.readChunks(in: Int64(start)..<Int64(end), chunkLength: .bytes(Int64(block))).makeAsyncIterator()
+        #expect(try await reader.next()?.readableBytes == block)
+        #expect(try await reader.next()?.readableBytes == block)
+        #expect(try await reader.next()?.readableBytes == block / 2)
+        #expect(try await reader.next() == nil)
+
+        var short = file.readChunks(in: Int64(start)..<Int64(start + block / 2), chunkLength: .bytes(Int64(block))).makeAsyncIterator()
+        #expect(try await short.next()?.readableBytes == block / 2)
+        #expect(try await short.next() == nil)
+    }
+
     @Test func reusedUploadBufferPreservesRetainedChunks() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
         let file = try FileHandle.createNewFile(file: path, temporary: true)
         try file.write(contentsOf: Data("abcdefgh".utf8))
         var retained: [ByteBuffer] = []
-        for try await chunk in file.readChunks(chunkLength: .bytes(3)) {
+        for try await chunk in file.readChunks(chunkLength: .bytes(3), fileSize: 8) {
             retained.append(chunk)
         }
         #expect(retained.map { String(decoding: $0.readableBytesView, as: UTF8.self) } == ["abc", "def", "gh"])
@@ -63,7 +103,7 @@ struct S3UploadQueueTests {
         defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
         let file = try FileHandle.createNewFile(file: path, temporary: true)
         try file.write(contentsOf: Data("forecast".utf8))
-        let chunks = file.readChunks(chunkLength: .bytes(3))
+        let chunks = file.readChunks(chunkLength: .bytes(3), fileSize: 8)
         try file.truncate(atOffset: 2)
         await #expect(throws: S3UploaderError.self) {
             for try await _ in chunks {}

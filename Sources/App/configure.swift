@@ -4,8 +4,51 @@ import Synchronization
 @_exported import OmTime
 import OmFileIO
 
+/// Application environment settings. Remote backend, cache, and prefetch configuration
+/// is documented in `docs/remote-data.md` at the repository root.
 enum OpenMeteo {
     static let remotePressureLevelsOnly = Environment.get("REMOTE_PRESSURE_LEVELS_ONLY") == "true"
+
+    /// HTTP/1 connection limit per remote host, with headroom for metadata and health checks.
+    static let remoteDataHTTPConnections: Int = {
+        guard let value = Int(Environment.get("REMOTE_DATA_HTTP_CONNECTIONS") ?? "16"), value > 0 else {
+            fatalError("REMOTE_DATA_HTTP_CONNECTIONS must be a positive integer")
+        }
+        return value
+    }()
+
+    /// Number of locations to prefetch ahead while writing API responses. Zero disables prefetching.
+    static let prefetchLookAhead: Int = {
+        guard let value = Int(Environment.get("PREFETCH_LOOK_AHEAD") ?? "3"), value >= 0 else {
+            fatalError("PREFETCH_LOOK_AHEAD must be a non-negative integer")
+        }
+        return value
+    }()
+
+    /// Only preload blocks accessed within this many seconds. Zero disables preloading.
+    static let remoteDataPreloadMaxAgeSeconds: UInt = {
+        guard let value = UInt(Environment.get("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS") ?? "900") else {
+            fatalError("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS must be a non-negative integer")
+        }
+        return value
+    }()
+
+    /// Preload blocks accessed at least this many times within the maximum age.
+    static let remoteDataPreloadMinimumReads: UInt16 = {
+        let maximum = AtomicBlockCache<MmapFile>.maximumAccessCount
+        guard let value = UInt16(Environment.get("REMOTE_DATA_PRELOAD_MINIMUM_READS") ?? "16"), value <= maximum else {
+            fatalError("REMOTE_DATA_PRELOAD_MINIMUM_READS must be an integer between 0 and \(maximum)")
+        }
+        return value
+    }()
+
+    /// Scheduling allowance for replacement-file preloads. Defaults to 10 minutes.
+    static let remoteDataPreloadDeadlineSeconds: Int = {
+        guard let value = Int(Environment.get("REMOTE_DATA_PRELOAD_DEADLINE_SECONDS") ?? "600"), value >= 0 else {
+            fatalError("REMOTE_DATA_PRELOAD_DEADLINE_SECONDS must be a non-negative integer")
+        }
+        return value
+    }()
 
     /// Data directory with trailing slash
     static let dataDirectory = {
@@ -17,6 +60,9 @@ enum OpenMeteo {
         }
         return  "./data/"
     }()
+
+    /// Set `DATA_READ_BACKEND=pread` (default mmap) when the data directory is on a network file system (NFS)
+    static let dataReadBackendPread = Environment.get("DATA_READ_BACKEND") == "pread"
     
     /// Remote data directory like `https://openmeteo.s3.amazonaws.com/data/`. If multiple servers separated by coma are given, requests are hashed between them
     static let remoteDataDirectory: [S3BucketEndpoint]? = {
@@ -42,19 +88,24 @@ enum OpenMeteo {
         let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_SIZE") ?? "10GB")
         let blockSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("BLOCK_SIZE") ?? "64KB")
         let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)
-        let cache = AtomicCacheCoordinator(cache: try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount))
+        guard let maxConcurrentFetches = Int(Environment.get("REMOTE_DATA_MAX_CONCURRENT_FETCHES") ?? "12"), maxConcurrentFetches > 0 else {
+            fatalError("REMOTE_DATA_MAX_CONCURRENT_FETCHES must be a positive integer")
+        }
+        guard let maxPendingFetches = Int(Environment.get("REMOTE_DATA_MAX_PENDING_FETCHES") ?? "65536"), maxPendingFetches > 0 else {
+            fatalError("REMOTE_DATA_MAX_PENDING_FETCHES must be a positive integer")
+        }
+        guard let preloadQueuePercent = Int(Environment.get("REMOTE_DATA_PRELOAD_QUEUE_PERCENT") ?? "50"), (0...100).contains(preloadQueuePercent) else {
+            fatalError("REMOTE_DATA_PRELOAD_QUEUE_PERCENT must be an integer between 0 and 100")
+        }
+        let cache = AtomicCacheCoordinator(
+            cache: try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount),
+            maxConcurrentFetches: maxConcurrentFetches,
+            maxPendingFetches: maxPendingFetches,
+            preloadQueuePercent: preloadQueuePercent
+        )
         dataBlockCacheInitialized.store(true, ordering: .relaxed)
         return cache
     }()
-    
-    /// Cache remote file meta data if `REMOTE_DATA_DIRECTORY` is set. 1 MB => 12k files
-    /*static let fileMetaCache: AtomicBlockCache<MmapFile> = { () -> AtomicBlockCache<MmapFile> in
-        let cacheFile = Environment.get("CACHE_META_FILE") ?? "\(dataDirectory)/cache_file_meta.bin"
-        let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_META_SIZE") ?? "1MB")
-        let blockSize = MemoryLayout<HttpMetaCache.Entry>.stride
-        let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)
-        return try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount)
-    }()*/
     
     /// Data directory with trailing slash
     static let dataSpatialDirectory: String? = {
@@ -99,11 +150,6 @@ enum OpenMeteo {
         return (Environment.get("LOCATIONS_LIMIT").map(Int.init) ?? 1000) ?? 1000
     }()
     
-    /// Only attempt to fetch data from the REMOTE_DATA_DIRECTORY older than this age in seconds
-    static let remoteDataDirectoryMinimumAge: Int? = {
-        return Environment.get("REMOTE_DATA_DIRECTORY_MINIMUM_AGE").map(Int.init) ?? nil
-    }()
-
     /// Resolve coordinates against the DEM90 to downscale to real terrain height
     /// (terrain-optimised cell selection + lapse correction + surface-pressure reduction).
     /// Set DEM_DOWNSCALING=false to always use the model-grid elevation (HSURF) instead,
@@ -175,6 +221,13 @@ extension Application {
             timeout: .init(connect: .seconds(30), read: .minutes(5)),
             connectionPool: .init(idleTimeout: .minutes(10)))
         configuration.httpVersion = httpVersion
+        // Keep AsyncHTTPClient's default unless explicitly configured. HTTP/2
+        // concurrency is controlled by the peer's stream limit instead.
+        let rawLimit = Environment.get("DEDICATED_HTTP_CONNECTIONS") ?? "24"
+        guard let limit = Int(rawLimit), limit > 0 else {
+            fatalError("DEDICATED_HTTP_CONNECTIONS must be a positive integer")
+        }
+        configuration.connectionPool.concurrentHTTP1ConnectionsPerHostSoftLimit = limit
 
         return HTTPClient(
             eventLoopGroupProvider: .shared(eventLoopGroup),
@@ -242,7 +295,9 @@ public func configure(_ app: Application) throws {
     app.asyncCommands.use(ConvertOmCommand(), as: "convert-om")
     app.asyncCommands.use(ValidateOmFilesCommand(), as: "validate-om-files")
     app.asyncCommands.use(DownloadEcmwfSeasCommand(), as: "download-ecmwf-seas")
+    app.asyncCommands.use(GoesDownloader(), as: "download-goes")
     app.asyncCommands.use(DwdSisDownloader(), as: "download-dwd-sis")
+    app.asyncCommands.use(DownloadWeatherNext3Command(), as: "download-weathernext3")
     app.asyncCommands.use(DownloadWeatherNextCommand(), as: "download-weathernext")
 
     app.http.server.configuration.hostname = "0.0.0.0"

@@ -168,7 +168,7 @@ struct DownloadIconCommand: AsyncCommand {
         }
         if let onlyVariables {
             return try onlyVariables.split(separator: ",").map { name in
-                if name == "visibility", feed != .iconD2Ruc {
+                if name == "visibility" {
                     throw Abort(.badRequest, reason: "Visibility is not available in the DWD ICON v1 feed.")
                 }
                 if let variable = IconPressureVariable(rawValue: String(name)) { return variable }
@@ -222,7 +222,7 @@ struct DownloadIconCommand: AsyncCommand {
         try FileManager.default.createDirectory(atPath: downloadDirectory, withIntermediateDirectories: true)
 
         let deadLineHours = feedStatic.deadlineHours
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: deadLineHours)
+        let curl = Curl(logger: logger, client: application.http1Client, deadLineHours: deadLineHours)
         let downloader = IconGribDownloader(domain: feedStatic, curl: curl, gridIdentity: outputs.nativeDomain.nativeGridFile.identity)
         let surface = try await downloader.download(field: ("HSURF", "single-level", nil), run: run, leadSeconds: 0)
         let rawHsurf = surface.data.data
@@ -286,7 +286,7 @@ struct DownloadIconCommand: AsyncCommand {
         logger.info("Converting HHL for \(feed) (\(nHalf) half levels)")
         try hhlFile.createDirectory()
 
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: feed.deadlineHours)
+        let curl = Curl(logger: logger, client: application.http1Client, deadLineHours: feed.deadlineHours)
         let downloader = IconGribDownloader(domain: feed, curl: curl, gridIdentity: outputs.nativeDomain.nativeGridFile.identity)
         let ny = outputs.primary.grid.ny
         let nx = outputs.primary.grid.nx
@@ -325,7 +325,7 @@ struct DownloadIconCommand: AsyncCommand {
         let downloadDirectory = outputs.primary.downloadDirectory
         try FileManager.default.createDirectory(atPath: downloadDirectory, withIntermediateDirectories: true)
 
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: feed.deadlineHours, waitAfterLastModified: 120)
+        let curl = Curl(logger: logger, client: application.http1Client, deadLineHours: feed.deadlineHours, waitAfterLastModified: 120)
         Process.alarm(seconds: Int(feed.deadlineHours + 1) * 3600)
         defer { Process.alarm(seconds: 0) }
 
@@ -401,10 +401,14 @@ struct DownloadIconCommand: AsyncCommand {
             try await jobs.foreachConcurrent(nConcurrent: concurrent) { job in
                 let variable = job.variable
                 if feed.skipHour(variable, hour: hour, forDownload: true, run: run) { return }
-                guard let field = feed.getVarAndLevel(variable) else { return }
-                let messages = try await job.batch.steps.asyncMap { step in
-                    try await downloader.download(field: field, run: run, leadSeconds: step, member: job.member)
+                let messages = try await job.batch.steps.asyncCompactMap { step in
+                    if variable as? IconSurfaceVariable == .snowfall_water_equivalent {
+                        return try await downloader.downloadSnowfall(run: run, leadSeconds: step, member: job.member)
+                    }
+                    guard let field = feed.getVarAndLevel(variable) else { return nil }
+                    return try await downloader.download(field: field, run: run, leadSeconds: step, member: job.member)
                 }
+                guard !messages.isEmpty else { return }
                 if let writer15Min, job.batch.output == .quarterHourly {
                     for (message, raw) in messages {
                         var array2d = raw

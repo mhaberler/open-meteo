@@ -1,3 +1,4 @@
+import Foundation
 import OmFileFormat
 import Dispatch
 import Logging
@@ -25,7 +26,7 @@ final class OmFileSystemManager: Sendable {
     let localFileSystem: OmFileSystemLocal.Directory
     
     let remoteFileSystem: OmFileSystemS3?
-    
+
     private init() {
         /// Make om root directory with data, data_run and data_spatial
         var directories = [String: OmFileSystemLocal.Directory]()
@@ -39,38 +40,15 @@ final class OmFileSystemManager: Sendable {
         
         self.localFileSystem = OmFileSystemLocal.Directory(directories: directories)
         self.remoteFileSystem = OpenMeteo.remoteDataDirectory.map {
-            OmFileSystemS3(server: S3ServerHealth(logger: .init(label: "RemoteData"), servers: $0))
+            OmFileSystemS3(server: S3ServerHealth(client: .sharedRemoteData, logger: .init(label: "RemoteData"), servers: $0))
         }
     }
     
-    enum FileType {
-        case local(OmFileSystemLocal.File)
-        case remote(OmReaderBlockCache<OmHttpReaderBackend, MmapFile>)
-        
-        var modificationTimestamp: Timestamp {
-            switch self {
-            case .local(let fileEntry):
-                return fileEntry.modificationTimestamp
-            case .remote(let s3File):
-                return s3File.backend.lastModified
-            }
-        }
-        
-        var size: Int64 {
-            switch self {
-            case .local(let fileEntry):
-                return fileEntry.size
-            case .remote(let s3File):
-                return Int64(s3File.backend.count)
-            }
-        }
+    init(localFileSystem: OmFileSystemLocal.Directory, remoteFileSystem: OmFileSystemS3?) {
+        self.localFileSystem = localFileSystem
+        self.remoteFileSystem = remoteFileSystem
     }
-    
-    /// Called after a file has been uploaded using the integrated S3 server
-    func updateLocalDirectory(path: String) async {
-        await localFileSystem.getDirectory(fullPath: path)?.updateIfRequired(force: true)
-    }
-    
+
     func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)])? {
         var directories = Set<String>()
         var files = [String: (lastModified: Timestamp, size: Int64)]()
@@ -86,24 +64,13 @@ final class OmFileSystemManager: Sendable {
         return (directories, files)
     }
     
-    func getFile(path: String, localOnly: Bool) async throws -> FileType? {
-        if let file = await localFileSystem.getFile(fullPath: path) {
-            return .local(file)
-        }
-        if localOnly == false, (!OpenMeteo.remotePressureLevelsOnly || path.contains("hPa")), let remoteFileSystem, let file = try await remoteFileSystem.getRoot().getFile(fullPath: path) {
-            let client = await file.file.makeCachedClient(context: file.context)
-            let file = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
-            return .remote(file)
-        }
-        return nil
-    }
-    
     func with<R, Key: OmFileManagable>(file: Key, fn: (_ value: Key.Payload) async throws -> R) async throws -> R? {
         let path = file.getRelativeFilePathWithData()
         assert(path.hasPrefix("/") == false)
-        if let object = await localFileSystem.getFile(fullPath: path) {
-            let payload = try await object.getPayload(ofType: Key.Payload.self)
-            return try await fn(payload)
+        if let result = try await localFileSystem.withFile(at: path, fn: { file, directory in
+            try await fn(file.getPayload(ofType: Key.Payload.self, in: directory))
+        }) {
+            return result
         }
         guard !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"), let remoteFileSystem else {
             return nil
@@ -161,83 +128,100 @@ extension OmFileSystemManager {
             name += "_member"
             name += ensembleMember.zeroPadded(len: 2)
         }
-        let local = await localFileSystem
+        let localDirectory = await localFileSystem
             .getDirectory(name: "data")?
             .getDirectory(name: domain.rawValue)?
-            .getDirectory(name: name)?
-            .getSeriesIndex()
-        var remote: OmFileSystemS3.DirectoryWithContext?
+            .getDirectory(name: name)
+        let local: (index: OmFileSeriesIndex<OmFileSystemLocal.File>, directory: OmFileSystemLocal.Directory)?
+        if let localDirectory {
+            local = (index: await localDirectory.getSeriesIndex(), directory: localDirectory)
+        } else {
+            local = nil
+        }
+        var remoteDirectory: OmFileSystemS3.DirectoryWithContext?
         if !OpenMeteo.remotePressureLevelsOnly || variable.contains("hPa"), let remoteFileSystem {
-            remote = try await remoteFileSystem.getRoot()
+            remoteDirectory = try await remoteFileSystem.getRoot()
                 .getDirectory(name: "data")?
                 .getDirectory(name: domain.rawValue)?
                 .getDirectory(name: name)
         }
+        let remote: (index: OmFileSeriesIndex<OmFileSystemS3.File>, context: OmFileSystemS3.DirectoryWithContext)?
+        if let remoteDirectory {
+            remote = (index: await remoteDirectory.directory.getSeriesIndex(), context: remoteDirectory)
+        } else {
+            remote = nil
+        }
         guard local != nil || remote != nil else {
             return nil
         }
-        return SeriesDirectory(local: local, remote: await remote?.directory.getSeriesIndex(), context: remote)
+        return SeriesDirectory(local: local, remote: remote)
     }
 
     struct SeriesDirectory {
-        let local: OmFileSeriesIndex<OmFileSystemLocal.File>?
-        let remote: OmFileSeriesIndex<OmFileSystemS3.File>?
-        let context: OmFileSystemS3.DirectoryWithContext?
+        /// A local index always retains the directory needed to open its files.
+        let local: (index: OmFileSeriesIndex<OmFileSystemLocal.File>, directory: OmFileSystemLocal.Directory)?
+        /// A remote index always retains the context needed to read its files.
+        let remote: (index: OmFileSeriesIndex<OmFileSystemS3.File>, context: OmFileSystemS3.DirectoryWithContext)?
 
-        private func union(_ lhs: Range<Int>?, _ rhs: Range<Int>?) -> Range<Int> {
-            guard let lhs, !lhs.isEmpty else { return rhs ?? 0..<0 }
-            guard let rhs, !rhs.isEmpty else { return lhs }
-            return min(lhs.lowerBound, rhs.lowerBound)..<max(lhs.upperBound, rhs.upperBound)
+        /// If local files are present, do not read future chunks from the remote server.
+        /// This keeps current forecasts local while allowing remote fallback for older chunks.
+        var chunkRange: Range<Int> {
+            guard let local = local?.index.chunkRange, !local.isEmpty else { return remote?.index.chunkRange ?? 0..<0 }
+            guard let remote = remote?.index.chunkRange, !remote.isEmpty else { return local }
+            return min(local.lowerBound, remote.lowerBound)..<local.upperBound
         }
 
-        var chunkRange: Range<Int> { union(local?.chunkRange, remote?.chunkRange) }
-        var yearRange: Range<Int> { union(local?.yearRange, remote?.yearRange) }
-
-        func getChunk(index: Int) -> LocalOrRemoteFile? {
-            if let file = local?.chunks[index] { return .local(file) }
-            if let file = remote?.chunks[index], let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+        var yearRange: Range<Int> {
+            guard let local = local?.index.yearRange, !local.isEmpty else { return remote?.index.yearRange ?? 0..<0 }
+            guard let remote = remote?.index.yearRange, !remote.isEmpty else { return local }
+            return min(local.lowerBound, remote.lowerBound)..<max(local.upperBound, remote.upperBound)
         }
 
-        func getYear(year: Int) -> LocalOrRemoteFile? {
-            if let file = local?.years[year] { return .local(file) }
-            if let file = remote?.years[year], let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+        func withChunk<R, Key: OmFileManagable>(index: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            if let local, !local.index.chunkRange.isEmpty, index >= local.index.chunkRange.upperBound { return nil }
+            return try await withFile(local: local?.index.chunks[index], remote: remote?.index.chunks[index], payloadType: payloadType, fn: fn)
         }
 
-        func getMaster() -> LocalOrRemoteFile? {
-            if let file = local?.master { return .local(file) }
-            if let file = remote?.master, let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+        func withYear<R, Key: OmFileManagable>(year: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.index.years[year], remote: remote?.index.years[year], payloadType: payloadType, fn: fn)
         }
 
-        func getRolling() -> LocalOrRemoteFile? {
-            if let file = local?.rolling { return .local(file) }
-            if let file = remote?.rolling, let context {
-                return .remote(context.withContext(file: file))
+        func withMaster<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.index.master, remote: remote?.index.master, payloadType: payloadType, fn: fn)
+        }
+
+        func withRolling<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.index.rolling, remote: remote?.index.rolling, payloadType: payloadType, fn: fn)
+        }
+
+        /// Keep both candidates until the local read succeeds, so a deleted local file can
+        /// fall back to its remote copy without refreshing the directory snapshot.
+        private func withFile<R, Key: OmFileManagable>(local: OmFileSystemLocal.File?, remote: OmFileSystemS3.File?, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            if let file = local, let local = self.local,
+               let result = try await file.with(payloadType: Key.Payload.self, in: local.directory, fn: fn) {
+                return result
             }
-            return nil
+            guard let file = remote, let remote = self.remote else { return nil }
+            return try await remote.context.withContext(file: file).with(fn: fn)
         }
     }
+}
 
-    enum LocalOrRemoteFile {
-        case local(OmFileSystemLocal.File)
-        case remote(OmFileSystemS3.FileWithContext)
-        
-        func with<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (_ value: Key.Payload) async throws -> R) async throws -> R? {
-            switch self {
-            case .local(let file):
-                return try await fn(file.getPayload(ofType: Key.Payload.self))
-            case .remote(let file):
-                return try await file.with(fn: fn)
-            }
+extension OmFileSystemLocal.Directory {
+    /// Resolve a local path and share the same missing-file and stale-read recovery as
+    /// series reads. A successful callback returning nil remains a successful result.
+    nonisolated func withFile<R>(at path: String, fn: (OmFileSystemLocal.File, OmFileSystemLocal.Directory) async throws -> R) async throws -> R? {
+        guard let (directory, file) = await getDirectoryAndFile(fullPath: path) else { return nil }
+        return try await file.withRetry(in: directory) { file in
+            try await fn(file, directory)
         }
     }
+}
 
+extension OmFileSystemLocal.File {
+    nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, in directory: OmFileSystemLocal.Directory, fn: (T) async throws -> R) async throws -> R? {
+        try await withRetry(in: directory) { file in
+            try await fn(file.getPayload(ofType: T.self, in: directory))
+        }
+    }
 }

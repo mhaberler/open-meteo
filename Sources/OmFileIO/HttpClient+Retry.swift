@@ -126,6 +126,7 @@ public extension HTTPClient {
         timeoutPerRequest: TimeAmount = .seconds(30),
         backOffSettings: ExponentialBackOff = .init(),
         error404WaitTime: TimeAmount? = nil,
+        handleBadRequest: Bool = false,
         _ body: @escaping (HTTPClientResponse) async throws -> T
     ) async throws -> T {
         var lastPrint = Date(timeIntervalSince1970: 0)
@@ -143,7 +144,7 @@ public extension HTTPClient {
                 let info = try await handle.info()
                 var headers = HTTPHeaders()
                 headers.add(name: "content-length", value: "\(info.size)")
-                headers.lastModified?.value = Date(timeIntervalSince1970: TimeInterval(info.lastDataModificationTime.seconds))
+                headers.add(name: "Last-Modified", value: DateFormatter.httpLastModifiedFormater.string(from: Date(timeIntervalSince1970: TimeInterval(info.lastDataModificationTime.seconds))))
                 let response = HTTPClientResponse(status: .ok, headers: headers, body: .stream(handle.readChunks()))
                 return try await body(response)
             }
@@ -167,7 +168,9 @@ public extension HTTPClient {
                 let response = try await execute(request, timeout: timeoutPerRequest, logger: logger)
                 logger.debug("Response for HTTP request #\(n) returned HTTP status code: \(response.status). URL \(request.url)\(request.headers.rangePrettyPrint)")
                 //print(try await response.readStringImmutable())
-                try await response.throwOnError()
+                if response.status != .badRequest || !handleBadRequest {
+                    try await response.throwOnError()
+                }
                 return try await body(response)
             } catch CurlErrorNonRetry.unauthorized {
                 logger.info("Download failed with 401 Unauthorized error, credentials rejected. Possibly outdated API key. URL \(url)\(request.headers.rangePrettyPrint)")
@@ -338,20 +341,10 @@ public extension HTTPClient {
 
 fileprivate extension HTTPHeaders {
     var rangePrettyPrint: String {
-        guard let range = self.range else {
+        guard let range = first(name: "Range") else {
             return ""
         }
-        let count = range.ranges.reduce(0, {
-            switch $1 {
-            case .start(value: _):
-                return $0
-            case .tail(value: _):
-                return $0
-            case .within(start: let start, end: let end):
-                return $0 - start + end
-            }
-        })
-        return " [\(count.bytesHumanReadable) Range: \(range.serialize())]"
+        return " [Range: \(range)]"
     }
 }
 

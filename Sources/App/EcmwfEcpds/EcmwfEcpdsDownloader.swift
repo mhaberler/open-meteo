@@ -18,7 +18,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
         @Option(name: "max-forecast-hour", help: "Only download data until this forecast hour")
         var maxForecastHour: Int?
 
-        @Option(name: "timeinterval", short: "t", help: "Timeinterval to download past forecasts. Format 20220101-20220131")
+        @Option(name: "timeinterval", short: "t", help: "Comma-separated days (YYYYMMDD), individual runs (YYYYMMDDHH), or inclusive ranges. E.g. 20250804-20250806,2025090112,2025091818")
         var timeinterval: String?
 
         @Flag(name: "create-netcdf")
@@ -45,7 +45,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
         @Option(name: "params", help: "ECMWF params list for downloading")
         var downloadParams: String?
         
-        @Option(name: "short-cut-off-hour", help: "Forecast hour which to generate a short cut off and upload data_run earlier to S3")
+        @Option(name: "short-cut-off-hour", help: "Comma-separated forecast hours at which to generate files and upload data_run earlier to S3 (e.g. 24,48,72)")
         var shortCutOff: String?
 
     }
@@ -72,7 +72,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
             guard let email = signature.email, let key = signature.key else {
                 fatalError("Email and key required")
             }
-            let runs = try Timestamp.parseRange(yyyymmdd: timeinterval).toRange(dt: 86400).with(dtSeconds: 86400 / 4)
+            let runs = try Timestamp.parseRangeOrRuns(timeinterval, modelUpdateDt: domain.updateIntervalSeconds)
             try await downloadMars(application: context.application, domain: domain, runs: runs, concurrent: nConcurrent, key: key, email: email, uploadQueues: resolvedUploadQueues, params: signature.downloadParams)
             return
         }
@@ -81,10 +81,10 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
         }
 
         logger.info("Downloading domain ECMWF run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
-        let shortCutOff = signature.shortCutOff.map(Int.init) ?? nil
+        let shortCutOffHours = try signature.shortCutOff.map { try Int.load(commaSeparated: [$0]) } ?? []
 
         try await downloadEcmwfElevation(application: context.application, domain: domain, run: run)
-        let handles = try await downloadEcmwf(application: context.application, domain: domain, server: server, run: run, concurrent: nConcurrent, maxForecastHour: signature.maxForecastHour, uploadQueues: resolvedUploadQueues, shortCutOffHour: shortCutOff)
+        let handles = try await downloadEcmwf(application: context.application, domain: domain, server: server, run: run, concurrent: nConcurrent, maxForecastHour: signature.maxForecastHour, uploadQueues: resolvedUploadQueues, shortCutOffHours: shortCutOffHours)
         try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: resolvedUploadQueues, generateTimeSeries: !signature.skipTimeseries)
     }
 
@@ -153,7 +153,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
     }
     
     /// Download multiple runs from ECMWF MARS archives, convert them and upload to S3
-    func downloadMars(application: Application, domain: EcmwfEcpdsDomain, runs: TimerangeDt, concurrent: Int, key: String, email: String, uploadQueues: [S3UploadQueue], params paramsOverwrite: String?) async throws {
+    func downloadMars(application: Application, domain: EcmwfEcpdsDomain, runs: [Timestamp], concurrent: Int, key: String, email: String, uploadQueues: [S3UploadQueue], params paramsOverwrite: String?) async throws {
         let logger = application.logger
         
         struct EcmwfQuery: Encodable {
@@ -226,7 +226,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
                     expver: ifsR49Hindcast ? 79 : 1,
                     param: params,
                     step: steps,
-                    stream: run.hour % 12 == 0 ? "oper" : "scda",
+                    stream: run.hour % 12 == 0 || run >= Timestamp(2026, 5, 12, 6) ? "oper" : "scda",
                     time: "\(run.hh)00",
                     type: "fc"
                 )
@@ -340,7 +340,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
     }
 
     /// Download ECMWF ifs open data
-    func downloadEcmwf(application: Application, domain: EcmwfEcpdsDomain, server: String, run: Timestamp, concurrent: Int, maxForecastHour: Int?, uploadQueues: [S3UploadQueue], shortCutOffHour: Int?) async throws -> [GenericVariableHandle] {
+    func downloadEcmwf(application: Application, domain: EcmwfEcpdsDomain, server: String, run: Timestamp, concurrent: Int, maxForecastHour: Int?, uploadQueues: [S3UploadQueue], shortCutOffHours: [Int]) async throws -> [GenericVariableHandle] {
         if domain == .wam {
             return try await downloadEcmwfWam(application: application, domain: domain, server: server, run: run, concurrent: concurrent, maxForecastHour: maxForecastHour, uploadQueues: uploadQueues)
         }
@@ -470,7 +470,9 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
             let completed = i == timestamps.count - 1            
             handles.append(contentsOf: try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues))
             
-            if hour == shortCutOffHour {
+            if shortCutOffHours.contains(hour) {
+                // Finish the previous cutoff before generating the same output files again.
+                try await uploadTaskShortCutOff?.value
                 let handles = handles
                 uploadTaskShortCutOff = Task {
                     try await GenericVariableHandle.convert(application: application, domain: domain, createNetcdf: false, run: run, handles: handles, concurrent: concurrent, writeUpdateJson: true, uploadQueues: uploadQueues, generateFullRun: true, generateTimeSeries: false)

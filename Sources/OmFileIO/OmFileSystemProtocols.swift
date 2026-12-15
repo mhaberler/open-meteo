@@ -32,13 +32,18 @@ public protocol OmFilePayload: OmRemotePayload, OmLocalPayload {
 public protocol OmRemotePayload: Sendable {
     /// Initialise from remote source
     init(file: OmHttpReaderBackend) async throws
-    func remoteUpdated(file: OmHttpReaderBackend) async throws -> Self
-    func remoteDeleted() async throws
+    /// Reload metadata without preloading data blocks.
+    func updateMetaData(file: OmHttpReaderBackend) async throws -> Self
+    /// Warm this payload using the previous payload's access pattern.
+    func preloadBackground(from previous: any OmRemotePayload) async throws
+    /// A view whose reads fail with cacheMiss instead of fetching missing data.
+    func cachedOnly() async throws -> Self
+    func markAsRemoteDeleted()
 }
 
 public protocol OmLocalPayload: Sendable {
     /// Payload can retain a reference to FileHandle to ensure the file stays open
-    init(fd: FileHandle, size: Int64) async throws
+    init(fd: FileHandle) async throws
 }
 
 
