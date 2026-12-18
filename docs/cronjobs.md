@@ -36,6 +36,12 @@ This document lists all required cronjobs to download data. However, downloading
 #40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levelgt500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelGt500 --concurrent 32
 #40 1,7,13,19 * * * openmeteo-api /usr/local/bin/ingest-wrap icon-upper-levellte500.log nice -15 /usr/local/bin/openmeteo-api download icon-native --group pressureLevelLtE500 --concurrent 32
 
+# Single runs (&run=): set DATA_RUN_DIRECTORY for the download jobs (top of /etc/cron.d/openmeteo-api) and in the API env file.
+# Deterministic domains then write <DATA_RUN_DIRECTORY>/<domain>/YYYY/MM/DD/HHMMZ/<variable>.om for runs at hours divisible by 3.
+# hiresTemp writes every *_levelN variable, so the global model-level group is about 70 GB per run. Keep retention short.
+#DATA_RUN_DIRECTORY=/open-meteo/data_run/
+#25 * * * * openmeteo-api nice -19 find /open-meteo/data_run -type f -mmin +2880 -delete ; find /open-meteo/data_run -mindepth 2 -type d -empty -delete
+
 # GFS
 40 3,9,15,21 * * * /usr/local/bin/openmeteo-api download-gfs gfs025 > ~/log/gfs025.log 2>&1 || cat ~/log/gfs025.log
 40 3,9,15,21 * * * /usr/local/bin/openmeteo-api download-gfs gfs013 > ~/log/gfs013.log 2>&1 || cat ~/log/gfs013.log
